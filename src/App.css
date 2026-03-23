@@ -1,12 +1,13 @@
 .three-container {
   width: 100vw;
-  height: 100vh;
+  height: 100dvh; /* dvh works better on mobile than vh */
   position: fixed;
   top: 0;
   left: 0;
   overflow: hidden;
   background: #ffffff;
   cursor: grab;
+  touch-action: none; /* Prevent browser from handling touches */
 }
 
 .three-container:active {
@@ -15,53 +16,6 @@
 
 .three-container canvas {
   display: block;
-}
-
-.instructions {
-  position: fixed;
-  top: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.75);
-  color: white;
-  padding: 14px 20px;
-  border-radius: 10px;
-  font-family: system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-  text-align: center;
-  animation: fadeIn 0.3s ease, fadeOut 0.3s ease 7.7s forwards;
-  z-index: 100;
-  pointer-events: none;
-}
-
-.instructions p {
-  margin: 0 0 4px;
-}
-
-.instructions p:last-child {
-  margin: 0;
-}
-
-.instructions strong {
-  color: #a0e7ff;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-}
-
-@keyframes fadeOut {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
+  width: 100%;
+  height: 100%;
 }
