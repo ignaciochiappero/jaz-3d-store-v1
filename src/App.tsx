@@ -9,7 +9,6 @@ function App() {
   useEffect(() => {
     if (!mountRef.current) return
     
-    // === SCENE ===
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(0xe0e0e0)
     scene.fog = new THREE.Fog(0xe0e0e0, 15, 45)
@@ -23,132 +22,196 @@ function App() {
     mountRef.current.appendChild(renderer.domElement)
     
     // Lights
-    const ambient = new THREE.AmbientLight(0xffffff, 1)
-    scene.add(ambient)
+    scene.add(new THREE.AmbientLight(0xffffff, 1))
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8)
+    dirLight.position.set(5, 10, 5)
+    dirLight.castShadow = true
+    scene.add(dirLight)
     
-    const directional = new THREE.DirectionalLight(0xffffff, 0.8)
-    directional.position.set(5, 10, 5)
-    directional.castShadow = true
-    scene.add(directional)
+    // Floor with texture
+    const textureLoader = new THREE.TextureLoader()
+    const floorTexture = textureLoader.load('/piso.jpg')
+    floorTexture.wrapS = THREE.RepeatWrapping
+    floorTexture.wrapT = THREE.RepeatWrapping
+    floorTexture.repeat.set(5, 5) // Repeat 5x5 times
     
-    // Floor
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(20, 20),
-      new THREE.MeshStandardMaterial({ color: 0xcccccc })
+      new THREE.MeshStandardMaterial({ 
+        map: floorTexture,
+        roughness: 0.8 
+      })
     )
     floor.rotation.x = -Math.PI / 2
-    floor.receiveShadow = true
+    floor.name = 'floor'
     scene.add(floor)
     
-    // Grid
-    const grid = new THREE.GridHelper(20, 20, 0x888888, 0xaaaaaa)
-    scene.add(grid)
+    scene.add(new THREE.GridHelper(20, 20, 0x888888, 0xaaaaaa))
     
-    // === PLAYER ===
-    let player: THREE.Object3D = new THREE.Mesh(
-      new THREE.SphereGeometry(0.5, 16, 16),
-      new THREE.MeshStandardMaterial({ color: 0x4f46e5 })
+    // Player
+    const playerGroup = new THREE.Group()
+    playerGroup.position.y = 0.5
+    scene.add(playerGroup)
+    
+    // Click marker
+    const clickMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.3, 0.5, 32),
+      new THREE.MeshBasicMaterial({ color: 0xff6b6b, side: THREE.DoubleSide, transparent: true, opacity: 0.8 })
     )
-    player.position.y = 0.5
-    player.castShadow = true
-    scene.add(player)
+    clickMarker.rotation.x = -Math.PI / 2
+    clickMarker.position.y = 0.02
+    clickMarker.visible = false
+    scene.add(clickMarker)
     
-    // === ANIMATION STATE ===
+    // Animation state
     let mixer: THREE.AnimationMixer | null = null
     let actions: THREE.AnimationAction[] = []
     
-    // Load cat model
+    // Load cat
     const loader = new GLTFLoader()
-    loader.load(
-      '/cat3D/source/cat_002.glb',
-      (gltf) => {
-        scene.remove(player)
-        player = gltf.scene
-        player.scale.set(2.5, 2.5, 2.5)
-        player.position.set(0, 0, 0)
+    loader.load('/cat3D/source/cat_002.glb', (gltf) => {
+      const cat = gltf.scene
+      cat.scale.set(2.5, 2.5, 2.5)
+      cat.visible = false
+      
+      cat.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          child.castShadow = true
+        }
+      })
+      
+      playerGroup.add(cat)
+      
+      if (gltf.animations && gltf.animations.length > 0) {
+        mixer = new THREE.AnimationMixer(cat)
         
-        player.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            child.castShadow = true
-          }
+        actions = gltf.animations.map((clip) => {
+          const action = mixer!.clipAction(clip)
+          action.setLoop(THREE.LoopRepeat, Infinity)
+          action.play()
+          return action
         })
         
-        scene.add(player)
-        console.log('Cat loaded!')
-        
-        // Setup animations
-        if (gltf.animations && gltf.animations.length > 0) {
-          console.log('Total animations:', gltf.animations.length)
-          gltf.animations.forEach((clip, i) => {
-            console.log(`Animation ${i}:`, clip.name, 'duration:', clip.duration.toFixed(2))
-          })
-          
-          mixer = new THREE.AnimationMixer(player)
-          
-          // Play ALL animations
-          actions = gltf.animations.map((clip) => {
-            const action = mixer!.clipAction(clip)
-            action.setLoop(THREE.LoopRepeat, Infinity)
-            action.play()
-            return action
-          })
-          
-          // Set weights - first animation gets full weight, others get 0
-          actions.forEach((action, i) => {
-            action.weight = i === 0 ? 1 : 0
-          })
-          
-          console.log('All animations playing, first one visible')
-        } else {
-          console.log('No animations found in model')
-        }
+        actions.forEach((action, i) => {
+          action.weight = i === 0 ? 1 : 0
+        })
       }
-    )
-    
-    // === KEYBOARD STATE ===
-    const keyState: { [key: string]: boolean } = {}
-    
-    window.addEventListener('keydown', (e) => {
-      keyState[e.code] = true
-    })
-    
-    window.addEventListener('keyup', (e) => {
-      keyState[e.code] = false
     })
     
     // Camera
-    let cameraAngle = Math.PI
-    const cameraDistance = 6
-    const cameraHeight = 3
-    const moveSpeed = 6
+    let yaw = Math.PI
+    let pitch = 0
+    const sensitivity = 0.003
+    const speed = 6
     const boundary = 9
     
-    let posX = 0
-    let posZ = 0
+    let targetX: number | null = null
+    let targetZ: number | null = null
     
-    // Mouse rotation
-    let isDragging = false
-    let lastX = 0
+    // Interaction state
+    let dragging = false
+    let dragStartX = 0
+    let dragStartY = 0
+    let clickStartX = 0
+    let clickStartY = 0
+    const tapThreshold = 10 // Higher for touch
     
+    const handleStart = (x: number, y: number) => {
+      dragging = true
+      dragStartX = x
+      dragStartY = y
+      clickStartX = x
+      clickStartY = y
+    }
+    
+    const handleMove = (x: number, y: number) => {
+      if (!dragging) return
+      
+      const dx = x - dragStartX
+      const dy = y - dragStartY
+      
+      yaw += dx * sensitivity
+      pitch += dy * sensitivity
+      pitch = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, pitch))
+      
+      dragStartX = x
+      dragStartY = y
+    }
+    
+    const handleEnd = (x: number, y: number) => {
+      if (!dragging) return
+      
+      const movedX = Math.abs(x - clickStartX)
+      const movedY = Math.abs(y - clickStartY)
+      
+      // Check if it's a tap (not a drag)
+      if (movedX < tapThreshold && movedY < tapThreshold) {
+        const mouse = new THREE.Vector2(
+          (x / window.innerWidth) * 2 - 1,
+          -(y / window.innerHeight) * 2 + 1
+        )
+        
+        const raycaster = new THREE.Raycaster()
+        raycaster.setFromCamera(mouse, camera)
+        
+        const intersects = raycaster.intersectObjects(scene.children)
+        
+        for (const hit of intersects) {
+          if (hit.object.name === 'floor') {
+            targetX = Math.max(-boundary, Math.min(boundary, hit.point.x))
+            targetZ = Math.max(-boundary, Math.min(boundary, hit.point.z))
+            
+            clickMarker.position.x = targetX
+            clickMarker.position.z = targetZ
+            clickMarker.visible = true
+            break
+          }
+        }
+      }
+      
+      dragging = false
+    }
+    
+    // Mouse events
     renderer.domElement.addEventListener('mousedown', (e) => {
-      isDragging = true
-      lastX = e.clientX
+      handleStart(e.clientX, e.clientY)
     })
     
-    window.addEventListener('mouseup', () => isDragging = false)
     window.addEventListener('mousemove', (e) => {
-      if (isDragging) {
-        cameraAngle -= (e.clientX - lastX) * 0.005
-        lastX = e.clientX
+      handleMove(e.clientX, e.clientY)
+    })
+    
+    window.addEventListener('mouseup', (e) => {
+      handleEnd(e.clientX, e.clientY)
+    })
+    
+    // Touch events
+    renderer.domElement.addEventListener('touchstart', (e) => {
+      e.preventDefault()
+      if (e.touches.length === 1) {
+        const touch = e.touches[0]
+        handleStart(touch.clientX, touch.clientY)
+      }
+    }, { passive: false })
+    
+    window.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 1) {
+        const touch = e.touches[0]
+        handleMove(touch.clientX, touch.clientY)
+      }
+    })
+    
+    window.addEventListener('touchend', (e) => {
+      if (e.changedTouches.length === 1) {
+        const touch = e.changedTouches[0]
+        handleEnd(touch.clientX, touch.clientY)
       }
     })
     
     // Initial camera
-    const camPos = new THREE.Vector3(0, cameraHeight, cameraDistance)
-    camera.position.copy(camPos)
-    camera.lookAt(0, 0.5, 0)
+    camera.position.set(0, 2, 0)
     
-    // Animation
+    // Animation loop
     let lastTime = performance.now()
     let wasMoving = false
     
@@ -157,77 +220,45 @@ function App() {
       const delta = Math.min((now - lastTime) / 1000, 0.1)
       lastTime = now
       
-      // Update animation mixer
-      if (mixer) {
-        mixer.update(delta)
-      }
+      if (mixer) mixer.update(delta)
       
-      // Movement
-      let dx = 0
-      let dz = 0
+      let isMoving = false
       
-      if (keyState['KeyW'] || keyState['ArrowUp']) dz -= 1
-      if (keyState['KeyS'] || keyState['ArrowDown']) dz += 1
-      if (keyState['KeyA'] || keyState['ArrowLeft']) dx -= 1
-      if (keyState['KeyD'] || keyState['ArrowRight']) dx += 1
-      
-      const isMoving = dx !== 0 || dz !== 0
-      
-      // Switch animation when movement state changes
-      if (actions.length >= 2 && isMoving !== wasMoving) {
-        wasMoving = isMoving
+      if (targetX !== null && targetZ !== null) {
+        const dx = targetX - playerGroup.position.x
+        const dz = targetZ - playerGroup.position.z
+        const dist = Math.sqrt(dx * dx + dz * dz)
         
-        if (isMoving) {
-          // Switch to second animation (usually the walk)
-          actions[0].weight = 0
-          actions[1].weight = 1
-          console.log('Play: walk animation')
+        if (dist > 0.1) {
+          isMoving = true
+          
+          const s = speed * delta
+          playerGroup.position.x += (dx / dist) * s
+          playerGroup.position.z += (dz / dist) * s
+          
+          playerGroup.rotation.y = Math.atan2(dx, dz)
+          yaw = Math.atan2(dx, dz)
         } else {
-          // Switch to first animation (usually idle)
-          actions[0].weight = 1
-          actions[1].weight = 0
-          console.log('Play: idle animation')
+          targetX = null
+          targetZ = null
+          clickMarker.visible = false
         }
       }
       
-      // Apply camera rotation
-      if (isMoving) {
-        const sin = Math.sin(cameraAngle)
-        const cos = Math.cos(cameraAngle)
-        
-        const newDx = dx * cos - dz * sin
-        const newDz = dx * sin + dz * cos
-        
-        dx = newDx
-        dz = newDz
-        
-        const len = Math.sqrt(dx * dx + dz * dz)
-        dx /= len
-        dz /= len
-        
-        const speed = moveSpeed * delta
-        posX += dx * speed
-        posZ += dz * speed
-        
-        posX = Math.max(-boundary, Math.min(boundary, posX))
-        posZ = Math.max(-boundary, Math.min(boundary, posZ))
-        
-        player.position.x = posX
-        player.position.z = posZ
-        player.rotation.y = Math.atan2(dx, dz)
+      if (actions.length >= 2 && isMoving !== wasMoving) {
+        wasMoving = isMoving
+        actions[0].weight = isMoving ? 0 : 1
+        actions[1].weight = isMoving ? 1 : 0
       }
       
-      // Camera follow
-      const targetX = player.position.x + Math.sin(cameraAngle) * cameraDistance
-      const targetZ = player.position.z + Math.cos(cameraAngle) * cameraDistance
-      const targetY = player.position.y + cameraHeight
+      // Camera
+      camera.position.set(playerGroup.position.x, playerGroup.position.y + 1.5, playerGroup.position.z)
       
-      camPos.x += (targetX - camPos.x) * 0.08
-      camPos.y += (targetY - camPos.y) * 0.08
-      camPos.z += (targetZ - camPos.z) * 0.08
-      
-      camera.position.copy(camPos)
-      camera.lookAt(player.position.x, player.position.y + 0.3, player.position.z)
+      camera.lookAt(
+        camera.position.x + Math.sin(yaw) * Math.cos(pitch),
+        camera.position.y + Math.sin(pitch),
+        camera.position.z + Math.cos(yaw) * Math.cos(pitch)
+      )
       
       renderer.render(scene, camera)
       requestAnimationFrame(animate)
@@ -235,17 +266,21 @@ function App() {
     
     animate()
     
-    // Resize
-    const handleResize = () => {
+    // Resize handler
+    const onResize = () => {
       camera.aspect = window.innerWidth / window.innerHeight
       camera.updateProjectionMatrix()
       renderer.setSize(window.innerWidth, window.innerHeight)
     }
-    window.addEventListener('resize', handleResize)
     
-    // Cleanup
+    window.addEventListener('resize', onResize)
+    window.addEventListener('orientationchange', () => {
+      setTimeout(onResize, 100)
+    })
+    
     return () => {
-      window.removeEventListener('resize', handleResize)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('orientationchange', onResize)
       if (mixer) mixer.stopAllAction()
       mountRef.current?.removeChild(renderer.domElement)
       renderer.dispose()
